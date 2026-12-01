@@ -32,6 +32,7 @@ export interface ListingSummaryDto {
   id: string;
   slug: string;
   title: string;
+  titleMy: string | null;
   listingType: ListingRow['listingType'];
   propertyType: ListingRow['propertyType'];
   status: ListingRow['status'];
@@ -56,6 +57,7 @@ export interface ListingSummaryDto {
 
 export interface ListingDetailDto extends ListingSummaryDto {
   description: string;
+  descriptionMy: string | null;
   latitude: number | null;
   longitude: number | null;
   amenities: string[];
@@ -147,6 +149,7 @@ export function hydrateListingSummaries(
       id: row.id,
       slug: row.slug,
       title: row.title,
+      titleMy: row.titleMy ?? null,
       listingType: row.listingType,
       propertyType: row.propertyType,
       status: row.status,
@@ -222,7 +225,9 @@ export function hydrateListingDetail(
     id: row.id,
     slug: row.slug,
     title: row.title,
+    titleMy: row.titleMy ?? null,
     description: row.description,
+    descriptionMy: row.descriptionMy ?? null,
     listingType: row.listingType,
     propertyType: row.propertyType,
     status: row.status,

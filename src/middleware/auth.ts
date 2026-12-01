@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import type { AppDb } from '../db/index.js';
 import { users, type UserRow } from '../db/schema.js';
 import { AppError } from '../utils/errors.js';
+import { getRequestLang, tApi } from '../utils/i18n.js';
 import { verifyAuthToken } from '../utils/jwt.js';
 
 declare global {
@@ -28,9 +29,10 @@ export function createAuthMiddleware(db: AppDb): {
   optionalAuth: RequestHandler;
 } {
   const requireAuth: RequestHandler = (req: Request, _res: Response, next: NextFunction) => {
+    const lang = getRequestLang(req);
     const token = extractBearerToken(req);
     if (!token) {
-      next(new AppError(401, 'UNAUTHORIZED', 'Authentication required'));
+      next(new AppError(401, 'UNAUTHORIZED', tApi(lang, 'authRequired')));
       return;
     }
 
@@ -38,13 +40,13 @@ export function createAuthMiddleware(db: AppDb): {
       const payload = verifyAuthToken(token);
       const user = db.select().from(users).where(eq(users.id, payload.sub)).get();
       if (!user) {
-        next(new AppError(401, 'UNAUTHORIZED', 'Account no longer exists'));
+        next(new AppError(401, 'UNAUTHORIZED', tApi(lang, 'accountDeleted')));
         return;
       }
       req.authUser = user;
       next();
     } catch {
-      next(new AppError(401, 'UNAUTHORIZED', 'Invalid or expired authentication token'));
+      next(new AppError(401, 'UNAUTHORIZED', tApi(lang, 'invalidToken')));
     }
   };
 

@@ -60,6 +60,7 @@ export function createMeRouter(db: AppDb, requireAuth: RequestHandler): Router {
         id: inquiries.id,
         listingId: inquiries.listingId,
         listingTitle: listings.title,
+        listingTitleMy: listings.titleMy,
         listingSlug: listings.slug,
         listingCity: listings.city,
         listingTownship: listings.township,

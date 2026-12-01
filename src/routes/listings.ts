@@ -9,6 +9,7 @@ import {
   isValidTownship,
   LISTING_STATUSES,
   LISTING_TYPES,
+  matchLocalizedLocationTerms,
   PROPERTY_TYPES,
   RENT_PERIODS,
   type PropertyType,
@@ -17,6 +18,7 @@ import type { AppDb } from '../db/index.js';
 import { favorites, inquiries, listingPhotos, listings } from '../db/schema.js';
 import { hydrateListingDetail, hydrateListingSummaries } from '../services/listings.js';
 import { AppError } from '../utils/errors.js';
+import { getRequestLang, tApi } from '../utils/i18n.js';
 import { generateListingSlug } from '../utils/slug.js';
 
 const photoInputSchema = z.object({
@@ -34,7 +36,9 @@ const photoInputSchema = z.object({
 
 const baseListingSchema = z.object({
   title: z.string().trim().min(8, 'Title must be at least 8 characters').max(120),
+  titleMy: z.string().trim().max(180).nullable().optional(),
   description: z.string().trim().min(20, 'Description must be at least 20 characters').max(5000),
+  descriptionMy: z.string().trim().max(6000).nullable().optional(),
   listingType: z.enum(LISTING_TYPES),
   propertyType: z.enum(PROPERTY_TYPES),
   priceMmk: z.coerce.number().int().positive('Price must be greater than 0'),
@@ -192,9 +196,23 @@ export function createListingsRouter(
     }
     if (query.q && query.q.length > 0) {
       const pattern = `%${query.q.toLowerCase()}%`;
-      conditions.push(
-        sql`(lower(${listings.title}) LIKE ${pattern} OR lower(${listings.description}) LIKE ${pattern} OR lower(${listings.township}) LIKE ${pattern} OR lower(${listings.address}) LIKE ${pattern})`,
-      );
+      const rawPattern = `%${query.q}%`;
+      const matched = matchLocalizedLocationTerms(query.q);
+      const qClauses: SQL[] = [
+        sql`lower(${listings.title}) LIKE ${pattern}`,
+        sql`lower(${listings.description}) LIKE ${pattern}`,
+        sql`COALESCE(${listings.titleMy}, '') LIKE ${rawPattern}`,
+        sql`COALESCE(${listings.descriptionMy}, '') LIKE ${rawPattern}`,
+        sql`lower(${listings.township}) LIKE ${pattern}`,
+        sql`lower(${listings.address}) LIKE ${pattern}`,
+      ];
+      if (matched.cities.length > 0) {
+        qClauses.push(inArray(listings.city, matched.cities));
+      }
+      if (matched.townships.length > 0) {
+        qClauses.push(inArray(listings.township, matched.townships));
+      }
+      conditions.push(or(...qClauses)!);
     }
 
     const whereClause = and(...conditions);
@@ -245,6 +263,7 @@ export function createListingsRouter(
 
   // Public Detail (by ID or Slug)
   router.get('/:idOrSlug', optionalAuth, (req, res) => {
+    const lang = getRequestLang(req);
     const idOrSlug = getParam(req.params.idOrSlug);
     const existing = db
       .select()
@@ -253,12 +272,12 @@ export function createListingsRouter(
       .get();
 
     if (!existing) {
-      throw new AppError(404, 'NOT_FOUND', 'Listing not found');
+      throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
 
     // Only owner can view archived listings directly
     if (existing.status === 'archived' && req.authUser?.id !== existing.userId) {
-      throw new AppError(404, 'NOT_FOUND', 'Listing not found');
+      throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
 
     db.update(listings)
@@ -287,7 +306,9 @@ export function createListingsRouter(
           slug,
           userId: user.id,
           title: input.title,
+          titleMy: input.titleMy ? input.titleMy : null,
           description: input.description,
+          descriptionMy: input.descriptionMy ? input.descriptionMy : null,
           listingType: input.listingType,
           propertyType: input.propertyType,
           status: 'active',
@@ -334,21 +355,22 @@ export function createListingsRouter(
 
   // Update Listing (Owner only)
   router.patch('/:id', requireAuth, (req, res) => {
+    const lang = getRequestLang(req);
     const id = getParam(req.params.id);
     const existing = db.select().from(listings).where(eq(listings.id, id)).get();
     if (!existing) {
-      throw new AppError(404, 'NOT_FOUND', 'Listing not found');
+      throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
     if (existing.userId !== req.authUser!.id) {
-      throw new AppError(403, 'FORBIDDEN', 'You can only edit your own listings');
+      throw new AppError(403, 'FORBIDDEN', tApi(lang, 'editForbidden'));
     }
 
     const input = updateListingSchema.parse(req.body);
     const nextCity = input.city ?? existing.city;
     const nextTownship = input.township ?? existing.township;
     if (!isValidTownship(nextCity, nextTownship)) {
-      throw new AppError(400, 'VALIDATION_ERROR', 'Invalid township for selected city', {
-        township: [`Township '${nextTownship}' is not valid for city '${nextCity}'`],
+      throw new AppError(400, 'VALIDATION_ERROR', tApi(lang, 'invalidTownship'), {
+        township: [tApi(lang, 'invalidTownship')],
       });
     }
 
@@ -364,7 +386,11 @@ export function createListingsRouter(
       tx.update(listings)
         .set({
           ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.titleMy !== undefined ? { titleMy: input.titleMy || null } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
+          ...(input.descriptionMy !== undefined
+            ? { descriptionMy: input.descriptionMy || null }
+            : {}),
           ...(input.listingType !== undefined ? { listingType: input.listingType } : {}),
           ...(input.propertyType !== undefined ? { propertyType: input.propertyType } : {}),
           ...(input.status !== undefined ? { status: input.status } : {}),
@@ -416,13 +442,14 @@ export function createListingsRouter(
 
   // Delete Listing (Owner only)
   router.delete('/:id', requireAuth, (req, res) => {
+    const lang = getRequestLang(req);
     const id = getParam(req.params.id);
     const existing = db.select().from(listings).where(eq(listings.id, id)).get();
     if (!existing) {
-      throw new AppError(404, 'NOT_FOUND', 'Listing not found');
+      throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
     if (existing.userId !== req.authUser!.id) {
-      throw new AppError(403, 'FORBIDDEN', 'You can only delete your own listings');
+      throw new AppError(403, 'FORBIDDEN', tApi(lang, 'deleteForbidden'));
     }
 
     db.delete(listings).where(eq(listings.id, id)).run();

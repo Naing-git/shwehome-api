@@ -21,7 +21,9 @@ export const listings = sqliteTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
+    titleMy: text('title_my'),
     description: text('description').notNull(),
+    descriptionMy: text('description_my'),
     listingType: text('listing_type', { enum: ['sale', 'rent'] }).notNull(),
     propertyType: text('property_type', {
       enum: ['condo', 'apartment', 'house', 'land', 'commercial'],

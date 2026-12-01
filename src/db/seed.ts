@@ -5,6 +5,7 @@ import { env } from '../config/env.js';
 import { createDb, type AppDb } from './index.js';
 import { favorites, inquiries, listingPhotos, listings, users } from './schema.js';
 import { DEMO_PASSWORD, SEED_LISTINGS, SEED_USERS } from './seedData.js';
+import { SEED_LISTINGS_MY } from './seedTranslationsMy.js';
 
 export interface SeedResult {
   skipped: boolean;
@@ -69,6 +70,7 @@ export async function seedDatabase(
     const owner = userIdsByKey.get(item.ownerKey)!;
     const listingId = crypto.randomUUID();
     const createdAt = new Date(now - item.daysAgo * 86_400_000).toISOString();
+    const myTranslation = SEED_LISTINGS_MY[item.slug];
 
     db.insert(listings)
       .values({
@@ -76,7 +78,9 @@ export async function seedDatabase(
         slug: item.slug,
         userId: owner.id,
         title: item.title,
+        titleMy: myTranslation?.titleMy ?? null,
         description: item.description,
+        descriptionMy: myTranslation?.descriptionMy ?? null,
         listingType: item.listingType,
         propertyType: item.propertyType,
         status: 'active',

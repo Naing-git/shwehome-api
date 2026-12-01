@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
 import { ZodError } from 'zod';
+import { getRequestLang, tApi } from './i18n.js';
 
 export type ErrorCode =
   | 'VALIDATION_ERROR'
@@ -44,10 +45,12 @@ export function formatZodError(error: ZodError): Record<string, string[]> {
 
 export function errorHandler(
   err: unknown,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction,
 ): void {
+  const lang = getRequestLang(req);
+
   if (err instanceof AppError) {
     res.status(err.statusCode).json({
       error: {
@@ -63,7 +66,7 @@ export function errorHandler(
     res.status(400).json({
       error: {
         code: 'VALIDATION_ERROR',
-        message: 'Invalid request data',
+        message: tApi(lang, 'invalidRequest'),
         details: formatZodError(err),
       },
     });
@@ -75,7 +78,7 @@ export function errorHandler(
       res.status(413).json({
         error: {
           code: 'PAYLOAD_TOO_LARGE',
-          message: 'Each photo must be 5 MB or smaller',
+          message: tApi(lang, 'fileTooLarge'),
         },
       });
       return;
@@ -93,7 +96,7 @@ export function errorHandler(
   res.status(500).json({
     error: {
       code: 'INTERNAL_ERROR',
-      message: 'An unexpected error occurred',
+      message: tApi(lang, 'unexpectedError'),
     },
   });
 }

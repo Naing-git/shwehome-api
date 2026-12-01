@@ -251,4 +251,31 @@ describe('ShweHome Property Portal API', () => {
     expect(favDel.status).toBe(200);
     expect(favDel.body.favorited).toBe(false);
   });
+
+  it('Supports English and Burmese (my) locations, keyword search, bilingual listings & localized errors', async () => {
+    // Locations return Burmese names & township labels
+    const locRes = await request(app).get('/api/locations');
+    expect(locRes.status).toBe(200);
+    const yangon = locRes.body.locations.find((l: { slug: string }) => l.slug === 'yangon');
+    expect(yangon.nameMy).toBe('ရန်ကုန်');
+    expect(
+      yangon.townshipsDetailed.some(
+        (t: { value: string; labelMy: string }) => t.value === 'Bahan' && t.labelMy === 'ဗဟန်း',
+      ),
+    ).toBe(true);
+
+    // Seeded listings include Burmese titles and support Burmese keyword search
+    const burmeseSearch = await request(app).get('/api/listings?q=' + encodeURIComponent('ဗဟန်း'));
+    expect(burmeseSearch.status).toBe(200);
+    expect(burmeseSearch.body.meta.total).toBeGreaterThanOrEqual(1);
+    expect(burmeseSearch.body.data[0].titleMy).toContain('ဗဟန်း');
+
+    // Localized API error when Accept-Language: my
+    const badLogin = await request(app)
+      .post('/api/auth/login')
+      .set('Accept-Language', 'my')
+      .send({ email: 'demo@shwehome.mm', password: 'wrong-password' });
+    expect(badLogin.status).toBe(401);
+    expect(badLogin.body.error.message).toContain('မှားယွင်း');
+  });
 });

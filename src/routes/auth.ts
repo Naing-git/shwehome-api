@@ -7,6 +7,7 @@ import type { AppDb } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { serializeUser } from '../services/listings.js';
 import { AppError } from '../utils/errors.js';
+import { getRequestLang, tApi } from '../utils/i18n.js';
 import { signAuthToken } from '../utils/jwt.js';
 
 const registerSchema = z.object({
@@ -40,6 +41,7 @@ export function createAuthRouter(db: AppDb, requireAuth: RequestHandler): Router
   const router = Router();
 
   router.post('/register', async (req, res) => {
+    const lang = getRequestLang(req);
     const input = registerSchema.parse(req.body);
     const normalizedEmail = input.email.toLowerCase();
 
@@ -50,8 +52,8 @@ export function createAuthRouter(db: AppDb, requireAuth: RequestHandler): Router
       .get();
 
     if (existing) {
-      throw new AppError(409, 'CONFLICT', 'An account with this email already exists', {
-        email: ['This email is already registered'],
+      throw new AppError(409, 'CONFLICT', tApi(lang, 'emailExists'), {
+        email: [tApi(lang, 'emailExistsField')],
       });
     }
 
@@ -83,17 +85,18 @@ export function createAuthRouter(db: AppDb, requireAuth: RequestHandler): Router
   });
 
   router.post('/login', async (req, res) => {
+    const lang = getRequestLang(req);
     const input = loginSchema.parse(req.body);
     const normalizedEmail = input.email.toLowerCase();
 
     const user = db.select().from(users).where(eq(users.email, normalizedEmail)).get();
     if (!user) {
-      throw new AppError(401, 'UNAUTHORIZED', 'Invalid email or password');
+      throw new AppError(401, 'UNAUTHORIZED', tApi(lang, 'invalidCredentials'));
     }
 
     const valid = await bcrypt.compare(input.password, user.passwordHash);
     if (!valid) {
-      throw new AppError(401, 'UNAUTHORIZED', 'Invalid email or password');
+      throw new AppError(401, 'UNAUTHORIZED', tApi(lang, 'invalidCredentials'));
     }
 
     const token = signAuthToken({ sub: user.id, email: user.email });

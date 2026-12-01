@@ -39,11 +39,18 @@ export function createLocationsRouter(db: AppDb): Router {
       return {
         slug: config.slug,
         name: config.name,
+        nameMy: config.nameMy,
         tagline: config.tagline,
+        taglineMy: config.taglineMy,
         imageUrl: config.imageUrl,
         latitude: config.latitude,
         longitude: config.longitude,
         townships: [...config.townships],
+        townshipsDetailed: config.townships.map((ts) => ({
+          value: ts,
+          labelEn: ts,
+          labelMy: config.townshipLabelsMy[ts] ?? ts,
+        })),
         activeCount: cityStats.sale + cityStats.rent,
         saleCount: cityStats.sale,
         rentCount: cityStats.rent,

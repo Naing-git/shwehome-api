@@ -22,7 +22,9 @@ export function initializeDatabase(sqlite: Database.Database): void {
       slug           TEXT NOT NULL UNIQUE,
       user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       title          TEXT NOT NULL,
+      title_my       TEXT,
       description    TEXT NOT NULL,
+      description_my TEXT,
       listing_type   TEXT NOT NULL CHECK (listing_type IN ('sale', 'rent')),
       property_type  TEXT NOT NULL CHECK (property_type IN ('condo', 'apartment', 'house', 'land', 'commercial')),
       status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'sold', 'rented', 'archived')),
@@ -93,4 +95,14 @@ export function initializeDatabase(sqlite: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_inquiries_listing
       ON inquiries (listing_id, created_at DESC);
   `);
+
+  // Safe additive migration for existing SQLite databases created prior to bilingual columns
+  const columns = sqlite.prepare('PRAGMA table_info(listings)').all() as Array<{ name: string }>;
+  const colNames = new Set(columns.map((c) => c.name));
+  if (!colNames.has('title_my')) {
+    sqlite.exec('ALTER TABLE listings ADD COLUMN title_my TEXT');
+  }
+  if (!colNames.has('description_my')) {
+    sqlite.exec('ALTER TABLE listings ADD COLUMN description_my TEXT');
+  }
 }
