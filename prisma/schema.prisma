@@ -1,0 +1,150 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+enum ListingType {
+  sale
+  rent
+}
+
+enum PropertyType {
+  condo
+  apartment
+  house
+  land
+  commercial
+}
+
+enum ListingStatus {
+  active
+  sold
+  rented
+  archived
+}
+
+enum RentPeriod {
+  month
+  year
+}
+
+enum CitySlug {
+  yangon
+  mandalay
+  bago
+}
+
+enum FurnishingOption {
+  unfurnished
+  partially_furnished
+  fully_furnished
+}
+
+model User {
+  id           String     @id @default(uuid())
+  name         String
+  email        String     @unique
+  passwordHash String     @map("password_hash")
+  phone        String
+  avatarUrl    String?    @map("avatar_url")
+  bio          String?
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  listings     Listing[]
+  favorites    Favorite[]
+  inquiries    Inquiry[]
+
+  @@map("users")
+}
+
+model Listing {
+  id            String           @id @default(uuid())
+  slug          String           @unique
+  userId        String           @map("user_id")
+  title         String
+  titleMy       String?          @map("title_my")
+  description   String
+  descriptionMy String?          @map("description_my")
+  listingType   ListingType      @map("listing_type")
+  propertyType  PropertyType     @map("property_type")
+  status        ListingStatus    @default(active)
+  priceMmk      BigInt           @map("price_mmk")
+  rentPeriod    RentPeriod?      @map("rent_period")
+  city          CitySlug
+  township      String
+  address       String
+  latitude      Float?
+  longitude     Float?
+  bedrooms      Int              @default(0)
+  bathrooms     Int              @default(0)
+  areaSqft      Int              @map("area_sqft")
+  floorLevel    Int?             @map("floor_level")
+  furnishing    FurnishingOption @default(unfurnished)
+  amenitiesJson String           @default("[]") @map("amenities_json")
+  contactName   String           @map("contact_name")
+  contactPhone  String           @map("contact_phone")
+  featured      Boolean          @default(false)
+  viewsCount    Int              @default(0) @map("views_count")
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  owner         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  photos        ListingPhoto[]
+  favorites     Favorite[]
+  inquiries     Inquiry[]
+
+  @@index([status, listingType, city, township, propertyType], map: "idx_listings_search")
+  @@index([status, listingType, priceMmk], map: "idx_listings_price")
+  @@index([status, createdAt], map: "idx_listings_created")
+  @@index([userId, createdAt], map: "idx_listings_user")
+  @@map("listings")
+}
+
+model ListingPhoto {
+  id        String   @id @default(uuid())
+  listingId String   @map("listing_id")
+  url       String
+  caption   String?
+  sortOrder Int      @default(0) @map("sort_order")
+  isCover   Boolean  @default(false) @map("is_cover")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  listing   Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([listingId, sortOrder], map: "idx_listing_photos_order")
+  @@map("listing_photos")
+}
+
+model Favorite {
+  userId    String   @map("user_id")
+  listingId String   @map("listing_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listing   Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@id([userId, listingId])
+  @@map("favorites")
+}
+
+model Inquiry {
+  id           String   @id @default(uuid())
+  listingId    String   @map("listing_id")
+  senderUserId String?  @map("sender_user_id")
+  senderName   String   @map("sender_name")
+  senderPhone  String   @map("sender_phone")
+  senderEmail  String?  @map("sender_email")
+  message      String
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  listing      Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  sender       User?    @relation(fields: [senderUserId], references: [id], onDelete: SetNull)
+
+  @@index([listingId, createdAt], map: "idx_inquiries_listing")
+  @@map("inquiries")
+}

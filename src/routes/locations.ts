@@ -1,23 +1,16 @@
 import { Router } from 'express';
-import { eq, sql } from 'drizzle-orm';
 import { CITIES, CITY_SLUGS } from '../constants/domain.js';
-import type { AppDb } from '../db/index.js';
-import { listings } from '../db/schema.js';
+import type { AppPrisma } from '../db/index.js';
 
-export function createLocationsRouter(db: AppDb): Router {
+export function createLocationsRouter(prisma: AppPrisma): Router {
   const router = Router();
 
-  router.get('/', (_req, res) => {
-    const counts = db
-      .select({
-        city: listings.city,
-        listingType: listings.listingType,
-        count: sql<number>`count(*)`,
-      })
-      .from(listings)
-      .where(eq(listings.status, 'active'))
-      .groupBy(listings.city, listings.listingType)
-      .all();
+  router.get('/', async (_req, res) => {
+    const counts = await prisma.listing.groupBy({
+      by: ['city', 'listingType'],
+      where: { status: 'active' },
+      _count: { _all: true },
+    });
 
     const stats = new Map<string, { sale: number; rent: number }>();
     for (const slug of CITY_SLUGS) {
@@ -26,9 +19,9 @@ export function createLocationsRouter(db: AppDb): Router {
     for (const row of counts) {
       const entry = stats.get(row.city) ?? { sale: 0, rent: 0 };
       if (row.listingType === 'sale') {
-        entry.sale = Number(row.count);
+        entry.sale = row._count._all;
       } else {
-        entry.rent = Number(row.count);
+        entry.rent = row._count._all;
       }
       stats.set(row.city, entry);
     }

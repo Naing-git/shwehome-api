@@ -1,7 +1,6 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import { eq } from 'drizzle-orm';
-import type { AppDb } from '../db/index.js';
-import { users, type UserRow } from '../db/schema.js';
+import type { AppPrisma } from '../db/index.js';
+import type { User } from '../generated/prisma/client.js';
 import { AppError } from '../utils/errors.js';
 import { getRequestLang, tApi } from '../utils/i18n.js';
 import { verifyAuthToken } from '../utils/jwt.js';
@@ -9,7 +8,7 @@ import { verifyAuthToken } from '../utils/jwt.js';
 declare global {
   namespace Express {
     interface Request {
-      authUser?: UserRow;
+      authUser?: User;
     }
   }
 }
@@ -24,11 +23,15 @@ function extractBearerToken(req: Request): string | null {
   return token.trim();
 }
 
-export function createAuthMiddleware(db: AppDb): {
+export function createAuthMiddleware(prisma: AppPrisma): {
   requireAuth: RequestHandler;
   optionalAuth: RequestHandler;
 } {
-  const requireAuth: RequestHandler = (req: Request, _res: Response, next: NextFunction) => {
+  const requireAuth: RequestHandler = async (
+    req: Request,
+    _res: Response,
+    next: NextFunction,
+  ) => {
     const lang = getRequestLang(req);
     const token = extractBearerToken(req);
     if (!token) {
@@ -38,7 +41,7 @@ export function createAuthMiddleware(db: AppDb): {
 
     try {
       const payload = verifyAuthToken(token);
-      const user = db.select().from(users).where(eq(users.id, payload.sub)).get();
+      const user = await prisma.user.findUnique({ where: { id: payload.sub } });
       if (!user) {
         next(new AppError(401, 'UNAUTHORIZED', tApi(lang, 'accountDeleted')));
         return;
@@ -50,7 +53,11 @@ export function createAuthMiddleware(db: AppDb): {
     }
   };
 
-  const optionalAuth: RequestHandler = (req: Request, _res: Response, next: NextFunction) => {
+  const optionalAuth: RequestHandler = async (
+    req: Request,
+    _res: Response,
+    next: NextFunction,
+  ) => {
     const token = extractBearerToken(req);
     if (!token) {
       next();
@@ -59,12 +66,12 @@ export function createAuthMiddleware(db: AppDb): {
 
     try {
       const payload = verifyAuthToken(token);
-      const user = db.select().from(users).where(eq(users.id, payload.sub)).get();
+      const user = await prisma.user.findUnique({ where: { id: payload.sub } });
       if (user) {
         req.authUser = user;
       }
     } catch {
-      // Ignore invalid token for optional auth routes
+      // Ignore invalid token on optional auth routes
     }
     next();
   };

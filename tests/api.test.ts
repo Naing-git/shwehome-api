@@ -4,12 +4,13 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
-import { createDb, type DbContext } from '../src/db/index.js';
+import { applyMigrationsSql, createPrisma, type AppPrisma } from '../src/db/index.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { DEMO_PASSWORD } from '../src/db/seedData.js';
 
-describe('ShweHome Property Portal API', () => {
-  let dbCtx: DbContext;
+describe('ShweHome Property Portal API (Prisma 7)', () => {
+  let prisma: AppPrisma;
+  let tempDir: string;
   let uploadsDir: string;
   let app: ReturnType<typeof createApp>;
   let demoToken = '';
@@ -18,15 +19,19 @@ describe('ShweHome Property Portal API', () => {
   let createdListingSlug = '';
 
   beforeAll(async () => {
-    dbCtx = createDb(':memory:');
-    uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shwehome-uploads-'));
-    await seedDatabase(dbCtx.db, { reset: true });
-    app = createApp({ db: dbCtx.db, sqlite: dbCtx.sqlite, uploadsDir });
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shwehome-prisma-test-'));
+    uploadsDir = path.join(tempDir, 'uploads');
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    const testDbUrl = `file:${path.join(tempDir, 'test.sqlite')}`;
+    applyMigrationsSql(testDbUrl);
+    prisma = createPrisma(testDbUrl);
+    await seedDatabase(prisma, { reset: true });
+    app = createApp({ prisma, uploadsDir });
   });
 
-  afterAll(() => {
-    dbCtx.sqlite.close();
-    fs.rmSync(uploadsDir, { recursive: true, force: true });
+  afterAll(async () => {
+    await prisma.$disconnect();
+    fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
   it('GET /api/health returns ok and connected database', async () => {
@@ -68,7 +73,6 @@ describe('ShweHome Property Portal API', () => {
     expect(regRes.body.token).toBeTruthy();
     secondUserToken = regRes.body.token;
 
-    // Duplicate registration rejected with 409
     const dupRes = await request(app).post('/api/auth/register').send({
       name: 'Nyi Nyi Again',
       email: 'NYINYI@example.mm',
@@ -78,7 +82,6 @@ describe('ShweHome Property Portal API', () => {
     expect(dupRes.status).toBe(409);
     expect(dupRes.body.error.code).toBe('CONFLICT');
 
-    // Update profile
     const patchMe = await request(app)
       .patch('/api/auth/me')
       .set('Authorization', `Bearer ${secondUserToken}`)
@@ -128,7 +131,6 @@ describe('ShweHome Property Portal API', () => {
   });
 
   it('Allows authenticated users to upload photos, create, update, enforce ownership & delete listings', async () => {
-    // 1x1 valid PNG binary
     const pngBase64 =
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
     const pngBuffer = Buffer.from(pngBase64, 'base64');
@@ -142,21 +144,21 @@ describe('ShweHome Property Portal API', () => {
     const uploadedUrl: string = uploadRes.body.urls[0];
     expect(uploadedUrl.startsWith('/uploads/')).toBe(true);
 
-    // Static serving works
     const staticRes = await request(app).get(uploadedUrl);
     expect(staticRes.status).toBe(200);
 
-    // Create listing as newly registered user (anyone with an account can post!)
+    // Supports > 32-bit MMK prices (e.g. 30,000 Lakhs = 3,000,000,000 MMK) via Prisma BigInt!
     const createRes = await request(app)
       .post('/api/listings')
       .set('Authorization', `Bearer ${secondUserToken}`)
       .send({
         title: 'Freshly Renovated 3BR Home in Bago Township',
+        titleMy: 'ပဲခူးမြို့နယ်ရှိ အသစ်ပြင်ဆင်ပြီး ၃ ခန်းပါ အိမ်',
         description:
           'Beautiful sunlit home with private garden, solar inverter power, and easy access to Bago town center.',
         listingType: 'sale',
         propertyType: 'house',
-        priceMmk: 210_000_000,
+        priceMmk: 3_000_000_000,
         rentPeriod: null,
         city: 'bago',
         township: 'Bago Township',
@@ -171,10 +173,10 @@ describe('ShweHome Property Portal API', () => {
         photos: [{ url: uploadedUrl, caption: 'Exterior view', isCover: true }],
       });
     expect(createRes.status).toBe(201);
+    expect(createRes.body.listing.priceMmk).toBe(3_000_000_000);
     createdListingId = createRes.body.listing.id;
     createdListingSlug = createRes.body.listing.slug;
 
-    // Non-owner cannot edit or delete
     const forbiddenPatch = await request(app)
       .patch(`/api/listings/${createdListingId}`)
       .set('Authorization', `Bearer ${demoToken}`)
@@ -186,7 +188,6 @@ describe('ShweHome Property Portal API', () => {
       .set('Authorization', `Bearer ${demoToken}`);
     expect(forbiddenDelete.status).toBe(403);
 
-    // Owner updates status to 'sold' -> hidden from public active search, visible in /api/me/listings
     const ownerPatch = await request(app)
       .patch(`/api/listings/${createdListingId}`)
       .set('Authorization', `Bearer ${secondUserToken}`)
@@ -200,7 +201,6 @@ describe('ShweHome Property Portal API', () => {
     expect(myListings.status).toBe(200);
     expect(myListings.body.data.some((l: { id: string }) => l.id === createdListingId)).toBe(true);
 
-    // Delete as owner
     const delRes = await request(app)
       .delete(`/api/listings/${createdListingId}`)
       .set('Authorization', `Bearer ${secondUserToken}`);
@@ -214,7 +214,6 @@ describe('ShweHome Property Portal API', () => {
     const detail = await request(app).get('/api/listings/modern-3br-condo-golden-valley-bahan');
     const targetId: string = detail.body.listing.id;
 
-    // Favorite as second user
     const favAdd = await request(app)
       .post(`/api/listings/${targetId}/favorite`)
       .set('Authorization', `Bearer ${secondUserToken}`);
@@ -226,7 +225,6 @@ describe('ShweHome Property Portal API', () => {
     expect(favList.status).toBe(200);
     expect(favList.body.data.some((l: { id: string }) => l.id === targetId)).toBe(true);
 
-    // Send public inquiry without auth
     const inqRes = await request(app).post(`/api/listings/${targetId}/inquiries`).send({
       senderName: 'Guest Buyer',
       senderPhone: '+95 9 555 666 777',
@@ -235,7 +233,6 @@ describe('ShweHome Property Portal API', () => {
     });
     expect(inqRes.status).toBe(201);
 
-    // Owner (demo user) receives inquiry
     const ownerInq = await request(app)
       .get('/api/me/inquiries')
       .set('Authorization', `Bearer ${demoToken}`);
@@ -244,7 +241,6 @@ describe('ShweHome Property Portal API', () => {
       ownerInq.body.data.some((i: { senderName: string }) => i.senderName === 'Guest Buyer'),
     ).toBe(true);
 
-    // Remove favorite
     const favDel = await request(app)
       .delete(`/api/listings/${targetId}/favorite`)
       .set('Authorization', `Bearer ${secondUserToken}`);
@@ -253,7 +249,6 @@ describe('ShweHome Property Portal API', () => {
   });
 
   it('Supports English and Burmese (my) locations, keyword search, bilingual listings & localized errors', async () => {
-    // Locations return Burmese names & township labels
     const locRes = await request(app).get('/api/locations');
     expect(locRes.status).toBe(200);
     const yangon = locRes.body.locations.find((l: { slug: string }) => l.slug === 'yangon');
@@ -264,13 +259,11 @@ describe('ShweHome Property Portal API', () => {
       ),
     ).toBe(true);
 
-    // Seeded listings include Burmese titles and support Burmese keyword search
     const burmeseSearch = await request(app).get('/api/listings?q=' + encodeURIComponent('ဗဟန်း'));
     expect(burmeseSearch.status).toBe(200);
     expect(burmeseSearch.body.meta.total).toBeGreaterThanOrEqual(1);
     expect(burmeseSearch.body.data[0].titleMy).toContain('ဗဟန်း');
 
-    // Localized API error when Accept-Language: my
     const badLogin = await request(app)
       .post('/api/auth/login')
       .set('Accept-Language', 'my')

@@ -1,14 +1,15 @@
 import { Router } from 'express';
-import type Database from 'better-sqlite3';
+import type { AppPrisma } from '../db/index.js';
 
-export function createHealthRouter(sqlite: Database.Database): Router {
+export function createHealthRouter(prisma: AppPrisma): Router {
   const router = Router();
 
-  router.get('/', (_req, res) => {
-    const row = sqlite.prepare('SELECT 1 AS ok').get() as { ok: number } | undefined;
+  router.get('/', async (_req, res) => {
+    const rows = await prisma.$queryRaw<Array<{ ok: number }>>`SELECT 1 AS ok`;
+    const ok = Number(rows[0]?.ok ?? 0) === 1;
     res.json({
       status: 'ok',
-      database: row?.ok === 1 ? 'connected' : 'error',
+      database: ok ? 'connected' : 'error',
       timestamp: new Date().toISOString(),
     });
   });

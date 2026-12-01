@@ -2,9 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
 import express, { type Express } from 'express';
-import type Database from 'better-sqlite3';
 import { env } from './config/env.js';
-import type { AppDb } from './db/index.js';
+import type { AppPrisma } from './db/index.js';
 import { createAuthMiddleware } from './middleware/auth.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter } from './routes/health.js';
@@ -15,12 +14,11 @@ import { createUploadsRouter } from './routes/uploads.js';
 import { AppError, errorHandler } from './utils/errors.js';
 
 export interface CreateAppOptions {
-  db: AppDb;
-  sqlite: Database.Database;
+  prisma: AppPrisma;
   uploadsDir?: string;
 }
 
-export function createApp({ db, sqlite, uploadsDir }: CreateAppOptions): Express {
+export function createApp({ prisma, uploadsDir }: CreateAppOptions): Express {
   const app = express();
   const resolvedUploadsDir = uploadsDir ?? path.resolve(process.cwd(), 'uploads');
   fs.mkdirSync(resolvedUploadsDir, { recursive: true });
@@ -54,13 +52,13 @@ export function createApp({ db, sqlite, uploadsDir }: CreateAppOptions): Express
   app.use(express.json({ limit: '2mb' }));
   app.use('/uploads', express.static(resolvedUploadsDir));
 
-  const { requireAuth, optionalAuth } = createAuthMiddleware(db);
+  const { requireAuth, optionalAuth } = createAuthMiddleware(prisma);
 
-  app.use('/api/health', createHealthRouter(sqlite));
-  app.use('/api/locations', createLocationsRouter(db));
-  app.use('/api/auth', createAuthRouter(db, requireAuth));
-  app.use('/api/listings', createListingsRouter(db, requireAuth, optionalAuth));
-  app.use('/api/me', createMeRouter(db, requireAuth));
+  app.use('/api/health', createHealthRouter(prisma));
+  app.use('/api/locations', createLocationsRouter(prisma));
+  app.use('/api/auth', createAuthRouter(prisma, requireAuth));
+  app.use('/api/listings', createListingsRouter(prisma, requireAuth, optionalAuth));
+  app.use('/api/me', createMeRouter(prisma, requireAuth));
   app.use('/api/uploads', createUploadsRouter(resolvedUploadsDir, requireAuth));
 
   app.use('/api', (_req, _res, next) => {

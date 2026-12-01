@@ -1,9 +1,6 @@
-import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
-import { eq } from 'drizzle-orm';
 import { env } from '../config/env.js';
-import { createDb, type AppDb } from './index.js';
-import { favorites, inquiries, listingPhotos, listings, users } from './schema.js';
+import { createPrisma, type AppPrisma } from './index.js';
 import { DEMO_PASSWORD, SEED_LISTINGS, SEED_USERS } from './seedData.js';
 import { SEED_LISTINGS_MY } from './seedTranslationsMy.js';
 
@@ -15,26 +12,25 @@ export interface SeedResult {
 }
 
 export async function seedDatabase(
-  db: AppDb,
+  prisma: AppPrisma,
   options: { reset?: boolean } = {},
 ): Promise<SeedResult> {
   const { reset = false } = options;
 
   if (!reset) {
-    const existingDemo = db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, 'demo@shwehome.mm'))
-      .get();
+    const existingDemo = await prisma.user.findUnique({
+      where: { email: 'demo@shwehome.mm' },
+      select: { id: true },
+    });
     if (existingDemo) {
       return { skipped: true, usersCreated: 0, listingsCreated: 0, photosCreated: 0 };
     }
   } else {
-    db.delete(inquiries).run();
-    db.delete(favorites).run();
-    db.delete(listingPhotos).run();
-    db.delete(listings).run();
-    db.delete(users).run();
+    await prisma.inquiry.deleteMany();
+    await prisma.favorite.deleteMany();
+    await prisma.listingPhoto.deleteMany();
+    await prisma.listing.deleteMany();
+    await prisma.user.deleteMany();
   }
 
   const now = Date.now();
@@ -43,12 +39,10 @@ export async function seedDatabase(
 
   for (let i = 0; i < SEED_USERS.length; i++) {
     const u = SEED_USERS[i]!;
-    const id = crypto.randomUUID();
-    const createdAt = new Date(now - (45 - i * 3) * 86_400_000).toISOString();
+    const createdAt = new Date(now - (45 - i * 3) * 86_400_000);
 
-    db.insert(users)
-      .values({
-        id,
+    const created = await prisma.user.create({
+      data: {
         name: u.name,
         email: u.email,
         passwordHash,
@@ -57,10 +51,10 @@ export async function seedDatabase(
         bio: u.bio,
         createdAt,
         updatedAt: createdAt,
-      })
-      .run();
+      },
+    });
 
-    userIdsByKey.set(u.key, { id, name: u.name, phone: u.phone });
+    userIdsByKey.set(u.key, { id: created.id, name: created.name, phone: created.phone });
   }
 
   let photosCreated = 0;
@@ -68,13 +62,11 @@ export async function seedDatabase(
 
   for (const item of SEED_LISTINGS) {
     const owner = userIdsByKey.get(item.ownerKey)!;
-    const listingId = crypto.randomUUID();
-    const createdAt = new Date(now - item.daysAgo * 86_400_000).toISOString();
+    const createdAt = new Date(now - item.daysAgo * 86_400_000);
     const myTranslation = SEED_LISTINGS_MY[item.slug];
 
-    db.insert(listings)
-      .values({
-        id: listingId,
+    const created = await prisma.listing.create({
+      data: {
         slug: item.slug,
         userId: owner.id,
         title: item.title,
@@ -84,7 +76,7 @@ export async function seedDatabase(
         listingType: item.listingType,
         propertyType: item.propertyType,
         status: 'active',
-        priceMmk: item.priceMmk,
+        priceMmk: BigInt(item.priceMmk),
         rentPeriod: item.rentPeriod,
         city: item.city,
         township: item.township,
@@ -99,32 +91,26 @@ export async function seedDatabase(
         amenitiesJson: JSON.stringify(item.amenities),
         contactName: owner.name,
         contactPhone: owner.phone,
-        featured: item.featured ? 1 : 0,
+        featured: item.featured,
         viewsCount: item.viewsCount,
         createdAt,
         updatedAt: createdAt,
-      })
-      .run();
-
-    listingIdsBySlug.set(item.slug, listingId);
-
-    item.photos.forEach((photo, idx) => {
-      db.insert(listingPhotos)
-        .values({
-          id: crypto.randomUUID(),
-          listingId,
-          url: photo.url,
-          caption: photo.caption,
-          sortOrder: idx,
-          isCover: idx === 0 ? 1 : 0,
-          createdAt,
-        })
-        .run();
-      photosCreated += 1;
+        photos: {
+          create: item.photos.map((photo, idx) => ({
+            url: photo.url,
+            caption: photo.caption,
+            sortOrder: idx,
+            isCover: idx === 0,
+            createdAt,
+          })),
+        },
+      },
     });
+
+    listingIdsBySlug.set(item.slug, created.id);
+    photosCreated += item.photos.length;
   }
 
-  // Seed sample favorites & inquiries for the demo account so the dashboard has realistic data
   const demoUser = userIdsByKey.get('demo');
   if (demoUser) {
     const favSlugs = [
@@ -134,23 +120,28 @@ export async function seedDatabase(
     for (const slug of favSlugs) {
       const targetId = listingIdsBySlug.get(slug);
       if (targetId) {
-        db.insert(favorites)
-          .values({
+        await prisma.favorite.upsert({
+          where: {
+            userId_listingId: {
+              userId: demoUser.id,
+              listingId: targetId,
+            },
+          },
+          update: {},
+          create: {
             userId: demoUser.id,
             listingId: targetId,
-            createdAt: new Date(now - 12 * 3_600_000).toISOString(),
-          })
-          .onConflictDoNothing()
-          .run();
+            createdAt: new Date(now - 12 * 3_600_000),
+          },
+        });
       }
     }
 
     const demoCondoId = listingIdsBySlug.get('modern-3br-condo-golden-valley-bahan');
     const demoAptId = listingIdsBySlug.get('bright-2br-corner-apartment-sanchaung');
     if (demoCondoId) {
-      db.insert(inquiries)
-        .values({
-          id: crypto.randomUUID(),
+      await prisma.inquiry.create({
+        data: {
           listingId: demoCondoId,
           senderUserId: userIdsByKey.get('kohtet')?.id ?? null,
           senderName: 'May Thu Aung',
@@ -158,14 +149,13 @@ export async function seedDatabase(
           senderEmail: 'maythu@example.mm',
           message:
             'Mingalaba! Is this Golden Valley condo still available for viewing this Saturday afternoon? Also curious about monthly maintenance fees.',
-          createdAt: new Date(now - 6 * 3_600_000).toISOString(),
-        })
-        .run();
+          createdAt: new Date(now - 6 * 3_600_000),
+        },
+      });
     }
     if (demoAptId) {
-      db.insert(inquiries)
-        .values({
-          id: crypto.randomUUID(),
+      await prisma.inquiry.create({
+        data: {
           listingId: demoAptId,
           senderUserId: null,
           senderName: 'Thura Zaw',
@@ -173,9 +163,9 @@ export async function seedDatabase(
           senderEmail: null,
           message:
             'Hi Ko Aung Min, I am looking for a 1-year lease starting next month in Sanchaung. Can we schedule a quick walkthrough?',
-          createdAt: new Date(now - 18 * 3_600_000).toISOString(),
-        })
-        .run();
+          createdAt: new Date(now - 18 * 3_600_000),
+        },
+      });
     }
   }
 
@@ -187,13 +177,13 @@ export async function seedDatabase(
   };
 }
 
-// Run when invoked directly via `tsx src/db/seed.ts`
-const isDirectExecution = process.argv[1]?.endsWith('seed.ts') || process.argv[1]?.endsWith('seed.js');
+const isDirectExecution =
+  process.argv[1]?.endsWith('seed.ts') || process.argv[1]?.endsWith('seed.js');
 if (isDirectExecution) {
   const reset = process.argv.includes('--reset');
-  const { db, sqlite } = createDb(env.DATABASE_URL);
-  seedDatabase(db, { reset })
-    .then((result) => {
+  const prisma = createPrisma(env.DATABASE_URL);
+  seedDatabase(prisma, { reset })
+    .then(async (result) => {
       if (result.skipped) {
         console.log('Seed skipped (demo data already exists). Pass --reset to wipe & re-seed.');
       } else {
@@ -201,11 +191,11 @@ if (isDirectExecution) {
           `Seeded ${result.usersCreated} users, ${result.listingsCreated} listings, and ${result.photosCreated} property photos.`,
         );
       }
-      sqlite.close();
+      await prisma.$disconnect();
     })
-    .catch((err) => {
+    .catch(async (err) => {
       console.error('Seed failed:', err);
-      sqlite.close();
+      await prisma.$disconnect();
       process.exit(1);
     });
 }

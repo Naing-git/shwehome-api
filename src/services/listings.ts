@@ -1,14 +1,5 @@
-import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm';
-import type { AppDb } from '../db/index.js';
-import {
-  favorites,
-  listingPhotos,
-  listings,
-  users,
-  type ListingPhotoRow,
-  type ListingRow,
-  type UserRow,
-} from '../db/schema.js';
+import type { AppPrisma } from '../db/index.js';
+import type { Listing, ListingPhoto, User } from '../generated/prisma/client.js';
 
 export interface PublicUserDto {
   id: string;
@@ -33,19 +24,19 @@ export interface ListingSummaryDto {
   slug: string;
   title: string;
   titleMy: string | null;
-  listingType: ListingRow['listingType'];
-  propertyType: ListingRow['propertyType'];
-  status: ListingRow['status'];
+  listingType: Listing['listingType'];
+  propertyType: Listing['propertyType'];
+  status: Listing['status'];
   priceMmk: number;
-  rentPeriod: ListingRow['rentPeriod'];
-  city: ListingRow['city'];
+  rentPeriod: Listing['rentPeriod'];
+  city: Listing['city'];
   township: string;
   address: string;
   bedrooms: number;
   bathrooms: number;
   areaSqft: number;
   floorLevel: number | null;
-  furnishing: ListingRow['furnishing'];
+  furnishing: Listing['furnishing'];
   featured: boolean;
   viewsCount: number;
   coverPhotoUrl: string | null;
@@ -74,7 +65,7 @@ export interface ListingDetailDto extends ListingSummaryDto {
   similarListings: ListingSummaryDto[];
 }
 
-export function serializeUser(user: UserRow): PublicUserDto {
+export function serializeUser(user: User): PublicUserDto {
   return {
     id: user.id,
     name: user.name,
@@ -82,7 +73,7 @@ export function serializeUser(user: UserRow): PublicUserDto {
     phone: user.phone,
     avatarUrl: user.avatarUrl ?? null,
     bio: user.bio ?? null,
-    createdAt: user.createdAt,
+    createdAt: user.createdAt.toISOString(),
   };
 }
 
@@ -95,56 +86,50 @@ function parseAmenities(jsonText: string): string[] {
   }
 }
 
-function mapPhoto(photo: ListingPhotoRow): ListingPhotoDto {
+function mapPhoto(photo: ListingPhoto): ListingPhotoDto {
   return {
     id: photo.id,
     url: photo.url,
     caption: photo.caption ?? null,
     sortOrder: photo.sortOrder,
-    isCover: photo.isCover === 1,
+    isCover: photo.isCover,
   };
 }
 
-export function hydrateListingSummaries(
-  db: AppDb,
-  rows: ListingRow[],
+export async function hydrateListingSummaries(
+  prisma: AppPrisma,
+  rows: Listing[],
   currentUserId?: string,
-): ListingSummaryDto[] {
+): Promise<ListingSummaryDto[]> {
   if (rows.length === 0) return [];
 
   const listingIds = rows.map((r) => r.id);
 
-  const allPhotos = db
-    .select()
-    .from(listingPhotos)
-    .where(inArray(listingPhotos.listingId, listingIds))
-    .orderBy(asc(listingPhotos.sortOrder))
-    .all();
+  const [allPhotos, favRows] = await Promise.all([
+    prisma.listingPhoto.findMany({
+      where: { listingId: { in: listingIds } },
+      orderBy: { sortOrder: 'asc' },
+    }),
+    currentUserId
+      ? prisma.favorite.findMany({
+          where: { userId: currentUserId, listingId: { in: listingIds } },
+          select: { listingId: true },
+        })
+      : Promise.resolve([]),
+  ]);
 
-  const photosByListing = new Map<string, ListingPhotoRow[]>();
+  const photosByListing = new Map<string, ListingPhoto[]>();
   for (const photo of allPhotos) {
     const bucket = photosByListing.get(photo.listingId) ?? [];
     bucket.push(photo);
     photosByListing.set(photo.listingId, bucket);
   }
 
-  const favoritedSet = new Set<string>();
-  if (currentUserId) {
-    const favRows = db
-      .select({ listingId: favorites.listingId })
-      .from(favorites)
-      .where(
-        and(eq(favorites.userId, currentUserId), inArray(favorites.listingId, listingIds)),
-      )
-      .all();
-    for (const fav of favRows) {
-      favoritedSet.add(fav.listingId);
-    }
-  }
+  const favoritedSet = new Set(favRows.map((f) => f.listingId));
 
   return rows.map((row) => {
     const photos = photosByListing.get(row.id) ?? [];
-    const coverPhoto = photos.find((p) => p.isCover === 1) ?? photos[0];
+    const coverPhoto = photos.find((p) => p.isCover) ?? photos[0];
     return {
       id: row.id,
       slug: row.slug,
@@ -153,7 +138,7 @@ export function hydrateListingSummaries(
       listingType: row.listingType,
       propertyType: row.propertyType,
       status: row.status,
-      priceMmk: row.priceMmk,
+      priceMmk: Number(row.priceMmk),
       rentPeriod: row.rentPeriod ?? null,
       city: row.city,
       township: row.township,
@@ -163,63 +148,53 @@ export function hydrateListingSummaries(
       areaSqft: row.areaSqft,
       floorLevel: row.floorLevel ?? null,
       furnishing: row.furnishing,
-      featured: row.featured === 1,
+      featured: row.featured,
       viewsCount: row.viewsCount,
       coverPhotoUrl: coverPhoto?.url ?? null,
       photoCount: photos.length,
       isFavorited: favoritedSet.has(row.id),
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
     };
   });
 }
 
-export function hydrateListingDetail(
-  db: AppDb,
-  row: ListingRow,
+export async function hydrateListingDetail(
+  prisma: AppPrisma,
+  row: Listing,
   currentUserId?: string,
   includeSimilar: boolean = true,
-): ListingDetailDto {
-  const photos = db
-    .select()
-    .from(listingPhotos)
-    .where(eq(listingPhotos.listingId, row.id))
-    .orderBy(asc(listingPhotos.sortOrder))
-    .all();
+): Promise<ListingDetailDto> {
+  const [photos, ownerRow, favRow, similarRows] = await Promise.all([
+    prisma.listingPhoto.findMany({
+      where: { listingId: row.id },
+      orderBy: { sortOrder: 'asc' },
+    }),
+    prisma.user.findUnique({ where: { id: row.userId } }),
+    currentUserId
+      ? prisma.favorite.findUnique({
+          where: { userId_listingId: { userId: currentUserId, listingId: row.id } },
+        })
+      : Promise.resolve(null),
+    includeSimilar
+      ? prisma.listing.findMany({
+          where: {
+            status: 'active',
+            city: row.city,
+            listingType: row.listingType,
+            id: { not: row.id },
+          },
+          orderBy: [{ featured: 'desc' }, { createdAt: 'desc' }],
+          take: 4,
+        })
+      : Promise.resolve([]),
+  ]);
 
-  const ownerRow = db.select().from(users).where(eq(users.id, row.userId)).get();
+  const similarListings = includeSimilar
+    ? await hydrateListingSummaries(prisma, similarRows, currentUserId)
+    : [];
 
-  let isFavorited = false;
-  if (currentUserId) {
-    const fav = db
-      .select()
-      .from(favorites)
-      .where(and(eq(favorites.userId, currentUserId), eq(favorites.listingId, row.id)))
-      .get();
-    isFavorited = Boolean(fav);
-  }
-
-  let similarListings: ListingSummaryDto[] = [];
-  if (includeSimilar) {
-    const similarRows = db
-      .select()
-      .from(listings)
-      .where(
-        and(
-          eq(listings.status, 'active'),
-          eq(listings.city, row.city),
-          eq(listings.listingType, row.listingType),
-          ne(listings.id, row.id),
-        ),
-      )
-      .orderBy(desc(listings.featured), desc(listings.createdAt))
-      .limit(4)
-      .all();
-
-    similarListings = hydrateListingSummaries(db, similarRows, currentUserId);
-  }
-
-  const coverPhoto = photos.find((p) => p.isCover === 1) ?? photos[0];
+  const coverPhoto = photos.find((p) => p.isCover) ?? photos[0];
 
   return {
     id: row.id,
@@ -231,7 +206,7 @@ export function hydrateListingDetail(
     listingType: row.listingType,
     propertyType: row.propertyType,
     status: row.status,
-    priceMmk: row.priceMmk,
+    priceMmk: Number(row.priceMmk),
     rentPeriod: row.rentPeriod ?? null,
     city: row.city,
     township: row.township,
@@ -246,20 +221,20 @@ export function hydrateListingDetail(
     amenities: parseAmenities(row.amenitiesJson),
     contactName: row.contactName,
     contactPhone: row.contactPhone,
-    featured: row.featured === 1,
+    featured: row.featured,
     viewsCount: row.viewsCount,
     coverPhotoUrl: coverPhoto?.url ?? null,
     photoCount: photos.length,
-    isFavorited,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    isFavorited: Boolean(favRow),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
     photos: photos.map(mapPhoto),
     owner: {
       id: ownerRow?.id ?? row.userId,
       name: ownerRow?.name ?? row.contactName,
       avatarUrl: ownerRow?.avatarUrl ?? null,
       bio: ownerRow?.bio ?? null,
-      createdAt: ownerRow?.createdAt ?? row.createdAt,
+      createdAt: (ownerRow?.createdAt ?? row.createdAt).toISOString(),
     },
     similarListings,
   };

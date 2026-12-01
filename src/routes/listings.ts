@@ -1,6 +1,4 @@
-import crypto from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
-import { and, asc, desc, eq, gte, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   AMENITIES,
@@ -14,8 +12,8 @@ import {
   RENT_PERIODS,
   type PropertyType,
 } from '../constants/domain.js';
-import type { AppDb } from '../db/index.js';
-import { favorites, inquiries, listingPhotos, listings } from '../db/schema.js';
+import type { AppPrisma } from '../db/index.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import { hydrateListingDetail, hydrateListingSummaries } from '../services/listings.js';
 import { AppError } from '../utils/errors.js';
 import { getRequestLang, tApi } from '../utils/i18n.js';
@@ -80,11 +78,9 @@ const createListingSchema = baseListingSchema.superRefine((data, ctx) => {
   }
 });
 
-const updateListingSchema = baseListingSchema
-  .partial()
-  .extend({
-    status: z.enum(LISTING_STATUSES).optional(),
-  });
+const updateListingSchema = baseListingSchema.partial().extend({
+  status: z.enum(LISTING_STATUSES).optional(),
+});
 
 const listQuerySchema = z.object({
   q: z.string().trim().optional(),
@@ -131,31 +127,33 @@ function normalizePhotos(photos: z.infer<typeof photoInputSchema>[]) {
     url: photo.url,
     caption: photo.caption ?? null,
     sortOrder: index,
-    isCover: index === coverIndex ? 1 : 0,
+    isCover: index === coverIndex,
   }));
 }
 
 export function createListingsRouter(
-  db: AppDb,
+  prisma: AppPrisma,
   requireAuth: RequestHandler,
   optionalAuth: RequestHandler,
 ): Router {
   const router = Router();
 
   // Public Search & Filter
-  router.get('/', optionalAuth, (req, res) => {
+  router.get('/', optionalAuth, async (req, res) => {
     const query = listQuerySchema.parse(req.query);
 
-    const conditions: SQL[] = [eq(listings.status, 'active')];
+    const where: Prisma.ListingWhereInput = {
+      status: 'active',
+    };
 
     if (query.listingType) {
-      conditions.push(eq(listings.listingType, query.listingType));
+      where.listingType = query.listingType;
     }
     if (query.city) {
-      conditions.push(eq(listings.city, query.city));
+      where.city = query.city;
     }
     if (query.township) {
-      conditions.push(eq(listings.township, query.township));
+      where.township = query.township;
     }
     if (query.propertyType) {
       const requested = query.propertyType
@@ -163,92 +161,82 @@ export function createListingsRouter(
         .map((s) => s.trim())
         .filter((s): s is PropertyType => (PROPERTY_TYPES as readonly string[]).includes(s));
       if (requested.length === 1 && requested[0]) {
-        conditions.push(eq(listings.propertyType, requested[0]));
+        where.propertyType = requested[0];
       } else if (requested.length > 1) {
-        conditions.push(inArray(listings.propertyType, requested));
+        where.propertyType = { in: requested };
       }
     }
-    if (query.minPrice !== undefined) {
-      conditions.push(gte(listings.priceMmk, query.minPrice));
-    }
-    if (query.maxPrice !== undefined) {
-      conditions.push(lte(listings.priceMmk, query.maxPrice));
+    if (query.minPrice !== undefined || query.maxPrice !== undefined) {
+      where.priceMmk = {
+        ...(query.minPrice !== undefined ? { gte: BigInt(query.minPrice) } : {}),
+        ...(query.maxPrice !== undefined ? { lte: BigInt(query.maxPrice) } : {}),
+      };
     }
     if (query.minBedrooms !== undefined) {
-      conditions.push(gte(listings.bedrooms, query.minBedrooms));
+      where.bedrooms = { gte: query.minBedrooms };
     }
     if (query.minBathrooms !== undefined) {
-      conditions.push(gte(listings.bathrooms, query.minBathrooms));
+      where.bathrooms = { gte: query.minBathrooms };
     }
-    if (query.minArea !== undefined) {
-      conditions.push(gte(listings.areaSqft, query.minArea));
-    }
-    if (query.maxArea !== undefined) {
-      conditions.push(lte(listings.areaSqft, query.maxArea));
+    if (query.minArea !== undefined || query.maxArea !== undefined) {
+      where.areaSqft = {
+        ...(query.minArea !== undefined ? { gte: query.minArea } : {}),
+        ...(query.maxArea !== undefined ? { lte: query.maxArea } : {}),
+      };
     }
     if (query.furnishing) {
-      conditions.push(eq(listings.furnishing, query.furnishing));
+      where.furnishing = query.furnishing;
     }
     if (query.featured === 'true') {
-      conditions.push(eq(listings.featured, 1));
+      where.featured = true;
     } else if (query.featured === 'false') {
-      conditions.push(eq(listings.featured, 0));
+      where.featured = false;
     }
     if (query.q && query.q.length > 0) {
-      const pattern = `%${query.q.toLowerCase()}%`;
-      const rawPattern = `%${query.q}%`;
       const matched = matchLocalizedLocationTerms(query.q);
-      const qClauses: SQL[] = [
-        sql`lower(${listings.title}) LIKE ${pattern}`,
-        sql`lower(${listings.description}) LIKE ${pattern}`,
-        sql`COALESCE(${listings.titleMy}, '') LIKE ${rawPattern}`,
-        sql`COALESCE(${listings.descriptionMy}, '') LIKE ${rawPattern}`,
-        sql`lower(${listings.township}) LIKE ${pattern}`,
-        sql`lower(${listings.address}) LIKE ${pattern}`,
+      const orClauses: Prisma.ListingWhereInput[] = [
+        { title: { contains: query.q } },
+        { description: { contains: query.q } },
+        { titleMy: { contains: query.q } },
+        { descriptionMy: { contains: query.q } },
+        { township: { contains: query.q } },
+        { address: { contains: query.q } },
       ];
       if (matched.cities.length > 0) {
-        qClauses.push(inArray(listings.city, matched.cities));
+        orClauses.push({ city: { in: matched.cities } });
       }
       if (matched.townships.length > 0) {
-        qClauses.push(inArray(listings.township, matched.townships));
+        orClauses.push({ township: { in: matched.townships } });
       }
-      conditions.push(or(...qClauses)!);
+      where.AND = [{ OR: orClauses }];
     }
 
-    const whereClause = and(...conditions);
-
-    const countRow = db
-      .select({ total: sql<number>`count(*)` })
-      .from(listings)
-      .where(whereClause)
-      .get();
-    const total = Number(countRow?.total ?? 0);
-
-    const orderBy = (() => {
+    const orderBy: Prisma.ListingOrderByWithRelationInput[] = (() => {
       switch (query.sort) {
         case 'price_asc':
-          return [asc(listings.priceMmk), desc(listings.createdAt)];
+          return [{ priceMmk: 'asc' }, { createdAt: 'desc' }];
         case 'price_desc':
-          return [desc(listings.priceMmk), desc(listings.createdAt)];
+          return [{ priceMmk: 'desc' }, { createdAt: 'desc' }];
         case 'area_desc':
-          return [desc(listings.areaSqft), desc(listings.createdAt)];
+          return [{ areaSqft: 'desc' }, { createdAt: 'desc' }];
         case 'newest':
         default:
-          return [desc(listings.featured), desc(listings.createdAt)];
+          return [{ featured: 'desc' }, { createdAt: 'desc' }];
       }
     })();
 
-    const offset = (query.page - 1) * query.limit;
-    const rows = db
-      .select()
-      .from(listings)
-      .where(whereClause)
-      .orderBy(...orderBy)
-      .limit(query.limit)
-      .offset(offset)
-      .all();
+    const skip = (query.page - 1) * query.limit;
+    const [total, rows] = await Promise.all([
+      prisma.listing.count({ where }),
+      prisma.listing.findMany({
+        where,
+        orderBy,
+        skip,
+        take: query.limit,
+      }),
+    ]);
 
-    const data = hydrateListingSummaries(db, rows, req.authUser?.id);
+    const data = await hydrateListingSummaries(prisma, rows, req.authUser?.id);
 
     res.json({
       data,
@@ -262,102 +250,84 @@ export function createListingsRouter(
   });
 
   // Public Detail (by ID or Slug)
-  router.get('/:idOrSlug', optionalAuth, (req, res) => {
+  router.get('/:idOrSlug', optionalAuth, async (req, res) => {
     const lang = getRequestLang(req);
     const idOrSlug = getParam(req.params.idOrSlug);
-    const existing = db
-      .select()
-      .from(listings)
-      .where(or(eq(listings.id, idOrSlug), eq(listings.slug, idOrSlug)))
-      .get();
+    const existing = await prisma.listing.findFirst({
+      where: {
+        OR: [{ id: idOrSlug }, { slug: idOrSlug }],
+      },
+    });
 
     if (!existing) {
       throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
 
-    // Only owner can view archived listings directly
     if (existing.status === 'archived' && req.authUser?.id !== existing.userId) {
       throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
 
-    db.update(listings)
-      .set({ viewsCount: sql`${listings.viewsCount} + 1` })
-      .where(eq(listings.id, existing.id))
-      .run();
+    const refreshed = await prisma.listing.update({
+      where: { id: existing.id },
+      data: { viewsCount: { increment: 1 } },
+    });
 
-    const refreshed = db.select().from(listings).where(eq(listings.id, existing.id)).get()!;
-    res.json({ listing: hydrateListingDetail(db, refreshed, req.authUser?.id, true) });
+    res.json({
+      listing: await hydrateListingDetail(prisma, refreshed, req.authUser?.id, true),
+    });
   });
 
   // Create Listing (Any authenticated account holder)
-  router.post('/', requireAuth, (req, res) => {
+  router.post('/', requireAuth, async (req, res) => {
     const input = createListingSchema.parse(req.body);
     const user = req.authUser!;
-    const now = new Date().toISOString();
-    const listingId = crypto.randomUUID();
     const slug = generateListingSlug(input.title);
     const rentPeriod = input.listingType === 'rent' ? (input.rentPeriod ?? 'month') : null;
     const normalizedPhotos = normalizePhotos(input.photos);
 
-    db.transaction((tx) => {
-      tx.insert(listings)
-        .values({
-          id: listingId,
-          slug,
-          userId: user.id,
-          title: input.title,
-          titleMy: input.titleMy ? input.titleMy : null,
-          description: input.description,
-          descriptionMy: input.descriptionMy ? input.descriptionMy : null,
-          listingType: input.listingType,
-          propertyType: input.propertyType,
-          status: 'active',
-          priceMmk: input.priceMmk,
-          rentPeriod,
-          city: input.city,
-          township: input.township,
-          address: input.address,
-          latitude: input.latitude ?? null,
-          longitude: input.longitude ?? null,
-          bedrooms: input.propertyType === 'land' ? 0 : input.bedrooms,
-          bathrooms: input.propertyType === 'land' ? 0 : input.bathrooms,
-          areaSqft: input.areaSqft,
-          floorLevel: input.floorLevel ?? null,
-          furnishing: input.furnishing,
-          amenitiesJson: JSON.stringify(Array.from(new Set(input.amenities))),
-          contactName: input.contactName,
-          contactPhone: input.contactPhone,
-          featured: input.featured ? 1 : 0,
-          viewsCount: 0,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run();
-
-      for (const photo of normalizedPhotos) {
-        tx.insert(listingPhotos)
-          .values({
-            id: crypto.randomUUID(),
-            listingId,
-            url: photo.url,
-            caption: photo.caption,
-            sortOrder: photo.sortOrder,
-            isCover: photo.isCover,
-            createdAt: now,
-          })
-          .run();
-      }
+    const created = await prisma.listing.create({
+      data: {
+        slug,
+        userId: user.id,
+        title: input.title,
+        titleMy: input.titleMy ? input.titleMy : null,
+        description: input.description,
+        descriptionMy: input.descriptionMy ? input.descriptionMy : null,
+        listingType: input.listingType,
+        propertyType: input.propertyType,
+        status: 'active',
+        priceMmk: BigInt(input.priceMmk),
+        rentPeriod,
+        city: input.city,
+        township: input.township,
+        address: input.address,
+        latitude: input.latitude ?? null,
+        longitude: input.longitude ?? null,
+        bedrooms: input.propertyType === 'land' ? 0 : input.bedrooms,
+        bathrooms: input.propertyType === 'land' ? 0 : input.bathrooms,
+        areaSqft: input.areaSqft,
+        floorLevel: input.floorLevel ?? null,
+        furnishing: input.furnishing,
+        amenitiesJson: JSON.stringify(Array.from(new Set(input.amenities))),
+        contactName: input.contactName,
+        contactPhone: input.contactPhone,
+        featured: Boolean(input.featured),
+        photos: {
+          create: normalizedPhotos,
+        },
+      },
     });
 
-    const created = db.select().from(listings).where(eq(listings.id, listingId)).get()!;
-    res.status(201).json({ listing: hydrateListingDetail(db, created, user.id, false) });
+    res.status(201).json({
+      listing: await hydrateListingDetail(prisma, created, user.id, false),
+    });
   });
 
   // Update Listing (Owner only)
-  router.patch('/:id', requireAuth, (req, res) => {
+  router.patch('/:id', requireAuth, async (req, res) => {
     const lang = getRequestLang(req);
     const id = getParam(req.params.id);
-    const existing = db.select().from(listings).where(eq(listings.id, id)).get();
+    const existing = await prisma.listing.findUnique({ where: { id } });
     if (!existing) {
       throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
@@ -380,11 +350,14 @@ export function createListingsRouter(
         ? null
         : (input.rentPeriod !== undefined ? input.rentPeriod : existing.rentPeriod) ?? 'month';
 
-    const now = new Date().toISOString();
+    const updated = await prisma.$transaction(async (tx) => {
+      if (input.photos) {
+        await tx.listingPhoto.deleteMany({ where: { listingId: id } });
+      }
 
-    db.transaction((tx) => {
-      tx.update(listings)
-        .set({
+      return tx.listing.update({
+        where: { id },
+        data: {
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.titleMy !== undefined ? { titleMy: input.titleMy || null } : {}),
           ...(input.description !== undefined ? { description: input.description } : {}),
@@ -394,7 +367,7 @@ export function createListingsRouter(
           ...(input.listingType !== undefined ? { listingType: input.listingType } : {}),
           ...(input.propertyType !== undefined ? { propertyType: input.propertyType } : {}),
           ...(input.status !== undefined ? { status: input.status } : {}),
-          ...(input.priceMmk !== undefined ? { priceMmk: input.priceMmk } : {}),
+          ...(input.priceMmk !== undefined ? { priceMmk: BigInt(input.priceMmk) } : {}),
           rentPeriod: nextRentPeriod,
           city: nextCity,
           township: nextTownship,
@@ -411,40 +384,22 @@ export function createListingsRouter(
             : {}),
           ...(input.contactName !== undefined ? { contactName: input.contactName } : {}),
           ...(input.contactPhone !== undefined ? { contactPhone: input.contactPhone } : {}),
-          ...(input.featured !== undefined ? { featured: input.featured ? 1 : 0 } : {}),
-          updatedAt: now,
-        })
-        .where(eq(listings.id, id))
-        .run();
-
-      if (input.photos) {
-        const normalizedPhotos = normalizePhotos(input.photos);
-        tx.delete(listingPhotos).where(eq(listingPhotos.listingId, id)).run();
-        for (const photo of normalizedPhotos) {
-          tx.insert(listingPhotos)
-            .values({
-              id: crypto.randomUUID(),
-              listingId: id,
-              url: photo.url,
-              caption: photo.caption,
-              sortOrder: photo.sortOrder,
-              isCover: photo.isCover,
-              createdAt: now,
-            })
-            .run();
-        }
-      }
+          ...(input.featured !== undefined ? { featured: input.featured } : {}),
+          ...(input.photos ? { photos: { create: normalizePhotos(input.photos) } } : {}),
+        },
+      });
     });
 
-    const updated = db.select().from(listings).where(eq(listings.id, id)).get()!;
-    res.json({ listing: hydrateListingDetail(db, updated, req.authUser!.id, false) });
+    res.json({
+      listing: await hydrateListingDetail(prisma, updated, req.authUser!.id, false),
+    });
   });
 
   // Delete Listing (Owner only)
-  router.delete('/:id', requireAuth, (req, res) => {
+  router.delete('/:id', requireAuth, async (req, res) => {
     const lang = getRequestLang(req);
     const id = getParam(req.params.id);
-    const existing = db.select().from(listings).where(eq(listings.id, id)).get();
+    const existing = await prisma.listing.findUnique({ where: { id } });
     if (!existing) {
       throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
@@ -452,73 +407,78 @@ export function createListingsRouter(
       throw new AppError(403, 'FORBIDDEN', tApi(lang, 'deleteForbidden'));
     }
 
-    db.delete(listings).where(eq(listings.id, id)).run();
+    await prisma.listing.delete({ where: { id } });
     res.status(204).send();
   });
 
   // Favorite / Unfavorite
-  router.post('/:id/favorite', requireAuth, (req, res) => {
+  router.post('/:id/favorite', requireAuth, async (req, res) => {
+    const lang = getRequestLang(req);
     const id = getParam(req.params.id);
-    const existing = db.select({ id: listings.id }).from(listings).where(eq(listings.id, id)).get();
+    const existing = await prisma.listing.findUnique({ where: { id }, select: { id: true } });
     if (!existing) {
-      throw new AppError(404, 'NOT_FOUND', 'Listing not found');
+      throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
 
-    db.insert(favorites)
-      .values({
+    await prisma.favorite.upsert({
+      where: {
+        userId_listingId: {
+          userId: req.authUser!.id,
+          listingId: id,
+        },
+      },
+      update: {},
+      create: {
         userId: req.authUser!.id,
         listingId: id,
-        createdAt: new Date().toISOString(),
-      })
-      .onConflictDoNothing()
-      .run();
+      },
+    });
 
     res.status(201).json({ favorited: true });
   });
 
-  router.delete('/:id/favorite', requireAuth, (req, res) => {
+  router.delete('/:id/favorite', requireAuth, async (req, res) => {
     const id = getParam(req.params.id);
-    db.delete(favorites)
-      .where(and(eq(favorites.userId, req.authUser!.id), eq(favorites.listingId, id)))
-      .run();
+    await prisma.favorite.deleteMany({
+      where: {
+        userId: req.authUser!.id,
+        listingId: id,
+      },
+    });
 
     res.json({ favorited: false });
   });
 
   // Public / Authenticated Inquiry Submission
-  router.post('/:id/inquiries', optionalAuth, (req, res) => {
+  router.post('/:id/inquiries', optionalAuth, async (req, res) => {
+    const lang = getRequestLang(req);
     const id = getParam(req.params.id);
-    const existing = db.select({ id: listings.id }).from(listings).where(eq(listings.id, id)).get();
+    const existing = await prisma.listing.findUnique({ where: { id }, select: { id: true } });
     if (!existing) {
-      throw new AppError(404, 'NOT_FOUND', 'Listing not found');
+      throw new AppError(404, 'NOT_FOUND', tApi(lang, 'listingNotFound'));
     }
 
     const input = inquirySchema.parse(req.body);
-    const inquiryId = crypto.randomUUID();
-    const now = new Date().toISOString();
-
-    db.insert(inquiries)
-      .values({
-        id: inquiryId,
+    const created = await prisma.inquiry.create({
+      data: {
         listingId: id,
         senderUserId: req.authUser?.id ?? null,
         senderName: input.senderName,
         senderPhone: input.senderPhone,
         senderEmail: input.senderEmail ? input.senderEmail : null,
         message: input.message,
-        createdAt: now,
-      })
-      .run();
+      },
+    });
 
     res.status(201).json({
       inquiry: {
-        id: inquiryId,
-        listingId: id,
-        senderName: input.senderName,
-        senderPhone: input.senderPhone,
-        senderEmail: input.senderEmail ? input.senderEmail : null,
-        message: input.message,
-        createdAt: now,
+        id: created.id,
+        listingId: created.listingId,
+        senderName: created.senderName,
+        senderPhone: created.senderPhone,
+        senderEmail: created.senderEmail,
+        message: created.message,
+        createdAt: created.createdAt.toISOString(),
       },
     });
   });

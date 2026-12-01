@@ -1,10 +1,7 @@
-import crypto from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
 import bcrypt from 'bcryptjs';
-import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import type { AppDb } from '../db/index.js';
-import { users } from '../db/schema.js';
+import type { AppPrisma } from '../db/index.js';
 import { serializeUser } from '../services/listings.js';
 import { AppError } from '../utils/errors.js';
 import { getRequestLang, tApi } from '../utils/i18n.js';
@@ -37,7 +34,7 @@ const updateMeSchema = z.object({
     .optional(),
 });
 
-export function createAuthRouter(db: AppDb, requireAuth: RequestHandler): Router {
+export function createAuthRouter(prisma: AppPrisma, requireAuth: RequestHandler): Router {
   const router = Router();
 
   router.post('/register', async (req, res) => {
@@ -45,11 +42,10 @@ export function createAuthRouter(db: AppDb, requireAuth: RequestHandler): Router
     const input = registerSchema.parse(req.body);
     const normalizedEmail = input.email.toLowerCase();
 
-    const existing = db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, normalizedEmail))
-      .get();
+    const existing = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true },
+    });
 
     if (existing) {
       throw new AppError(409, 'CONFLICT', tApi(lang, 'emailExists'), {
@@ -57,25 +53,18 @@ export function createAuthRouter(db: AppDb, requireAuth: RequestHandler): Router
       });
     }
 
-    const now = new Date().toISOString();
-    const id = crypto.randomUUID();
     const passwordHash = await bcrypt.hash(input.password, 10);
-
-    db.insert(users)
-      .values({
-        id,
+    const created = await prisma.user.create({
+      data: {
         name: input.name,
         email: normalizedEmail,
         passwordHash,
         phone: input.phone,
         avatarUrl: null,
         bio: null,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
+      },
+    });
 
-    const created = db.select().from(users).where(eq(users.id, id)).get()!;
     const token = signAuthToken({ sub: created.id, email: created.email });
 
     res.status(201).json({
@@ -89,7 +78,7 @@ export function createAuthRouter(db: AppDb, requireAuth: RequestHandler): Router
     const input = loginSchema.parse(req.body);
     const normalizedEmail = input.email.toLowerCase();
 
-    const user = db.select().from(users).where(eq(users.email, normalizedEmail)).get();
+    const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (!user) {
       throw new AppError(401, 'UNAUTHORIZED', tApi(lang, 'invalidCredentials'));
     }
@@ -110,23 +99,20 @@ export function createAuthRouter(db: AppDb, requireAuth: RequestHandler): Router
     res.json({ user: serializeUser(req.authUser!) });
   });
 
-  router.patch('/me', requireAuth, (req, res) => {
+  router.patch('/me', requireAuth, async (req, res) => {
     const input = updateMeSchema.parse(req.body);
     const userId = req.authUser!.id;
-    const now = new Date().toISOString();
 
-    db.update(users)
-      .set({
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: {
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.phone !== undefined ? { phone: input.phone } : {}),
         ...(input.bio !== undefined ? { bio: input.bio } : {}),
         ...(input.avatarUrl !== undefined ? { avatarUrl: input.avatarUrl } : {}),
-        updatedAt: now,
-      })
-      .where(eq(users.id, userId))
-      .run();
+      },
+    });
 
-    const updated = db.select().from(users).where(eq(users.id, userId)).get()!;
     res.json({ user: serializeUser(updated) });
   });
 
